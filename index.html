@@ -123,6 +123,9 @@
   .tools{display:flex;gap:10px;flex-wrap:wrap}
   .tools button,.tools label{border:none;background:#eee6cf;border-radius:12px;padding:10px 14px;font-weight:800;font-size:14px;cursor:pointer}
   .note{font-size:13px;color:#777;font-weight:700;margin-top:10px}
+  .sync-note{text-align:center;color:#eafff0;font-weight:800;font-size:13px;margin-top:10px;min-height:18px}
+  .tools input{flex:1;min-width:220px;font:inherit;font-size:14px;font-weight:700;padding:10px 12px;border-radius:12px;border:2px solid #ddd}
+  .sync-state{font-weight:800;font-size:13px;color:#555}
 </style>
 </head>
 <body>
@@ -155,6 +158,7 @@
   </div>
 
   <div class="status" id="status"></div>
+  <div class="sync-note" id="syncNote"></div>
   <button class="parent-link" id="toChart">📊 Grown-ups: see the chart</button>
 </section>
 
@@ -206,13 +210,31 @@
       <div id="log"></div>
     </div>
     <div class="panel">
+      <div class="panel-top"><h3>☁️ Google Sheet sync</h3><span class="sync-state" id="sheetState"></span></div>
+      <div id="sheetOff">
+        <div class="tools">
+          <input id="sheetInput" type="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off">
+          <button id="sheetConnect">Connect</button>
+        </div>
+        <p class="note">Paste the Web App URL from your Google Sheet’s Apps Script. Setup steps are in the <a href="https://github.com/roygo88/inhalers#google-sheet-sync" target="_blank" rel="noopener">README</a>.</p>
+      </div>
+      <div id="sheetOn" hidden>
+        <div class="tools">
+          <button id="syncNow">🔄 Sync now</button>
+          <button id="copyLink">🔗 Copy link for another device</button>
+          <button id="sheetDisconnect">Disconnect</button>
+        </div>
+        <p class="note">Open the copied link once on each phone/browser to connect it. All connected browsers share the same log.</p>
+      </div>
+    </div>
+    <div class="panel">
       <div class="panel-top"><h3>Data</h3></div>
       <div class="tools">
         <button id="csv">⬇️ Download CSV</button>
         <button id="backup">💾 Backup file</button>
         <label>📂 Restore backup<input type="file" id="restore" accept=".json,application/json" hidden></label>
       </div>
-      <p class="note">Data is saved on this device/browser only. Use “Backup file” to move it to another device.</p>
+      <p class="note">Without Google Sheet sync, data is saved on this browser only.</p>
     </div>
   </div>
 </section>
@@ -254,9 +276,79 @@ const COL = {
   blue:{main:'#2f7bff', dark:'#164fb8', light:'#bcd5ff'},
 };
 function logUse(color, date){
-  const a = load();
-  a.push({id: Date.now().toString(36)+Math.random().toString(36).slice(2,6), date, color, at: new Date().toISOString()});
-  save(a);
+  const e = {id: Date.now().toString(36)+Math.random().toString(36).slice(2,6), date, color, at: new Date().toISOString()};
+  const a = load(); a.push(e); save(a);
+  enqueue([{op:'add', entry:e}]);
+}
+function deleteEntry(id){
+  save(load().filter(x => x.id !== id));
+  enqueue([{op:'del', id}]);
+}
+
+/* ============ Google Sheet sync ============ */
+const QKEY = 'inhalerGoals.queue', SKEY = 'inhalerGoals.sheetUrl';
+const loadQ = () => { try { return JSON.parse(localStorage.getItem(QKEY)) || []; } catch { return []; } };
+const saveQ = q => { try { localStorage.setItem(QKEY, JSON.stringify(q)); } catch {} };
+const sheetUrl = () => { try { return localStorage.getItem(SKEY) || ''; } catch { return ''; } };
+const validSheetUrl = u => /^https:\/\/script\.google(usercontent)?\.com\/.+/.test(u);
+let syncing = null, syncAgain = false, syncState = 'off', lastSync = null;
+function enqueue(ops){
+  if (!sheetUrl()) return;
+  saveQ(loadQ().concat(ops)); sync();
+}
+async function callSheet(url, ops){
+  // text/plain body avoids a CORS preflight, which Apps Script can't answer
+  const res = await fetch(url, {method:'POST', body: JSON.stringify({ops}), headers:{'Content-Type':'text/plain;charset=utf-8'}});
+  const data = await res.json();
+  if (!data.ok || !Array.isArray(data.rows)) throw new Error(data.error || 'Bad response');
+  return data.rows;
+}
+function sync(){
+  if (!sheetUrl()) { setSync('off'); return Promise.resolve(); }
+  if (syncing) { syncAgain = true; return syncing; }
+  syncing = (async () => {
+    setSync('busy');
+    try {
+      const q = loadQ();
+      const rows = await callSheet(sheetUrl(), q);
+      const rest = loadQ().slice(q.length); saveQ(rest);   // ops added while we were waiting
+      const pendAdd = rest.filter(o => o.op === 'add').map(o => o.entry);
+      const pendDel = new Set(rest.filter(o => o.op === 'del').map(o => o.id));
+      const ids = new Set(rows.map(r => r.id));
+      save(rows.filter(r => !pendDel.has(r.id)).concat(pendAdd.filter(e => !ids.has(e.id))));
+      lastSync = new Date(); setSync('ok');
+    } catch (e) { console.warn('sync failed', e); setSync('err'); }
+    finally {
+      syncing = null; refreshViews();
+      if (syncAgain) { syncAgain = false; sync(); }
+    }
+  })();
+  return syncing;
+}
+function setSync(st){
+  syncState = st;
+  const home = {off:'', busy:'☁️ Syncing…', ok:'☁️ Saved to Google Sheet', err:'⚠️ Offline – will sync later'}[st];
+  const n = $('#syncNote'); if (n) n.textContent = home;
+  const t = {off:'Not connected', busy:'Syncing…', ok: lastSync ? `✓ Synced ${lastSync.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}` : '✓ Synced', err:`⚠️ Can't reach sheet${loadQ().length ? ` (${loadQ().length} waiting)` : ''}`}[st];
+  const s2 = $('#sheetState'); if (s2) s2.textContent = t;
+  const on = !!sheetUrl();
+  if ($('#sheetOn')) { $('#sheetOn').hidden = !on; $('#sheetOff').hidden = on; }
+}
+function refreshViews(){
+  if ($('#home').classList.contains('on')) renderHome();
+  if ($('#chart').classList.contains('on')) renderChart();
+}
+async function connectSheet(url){
+  url = url.trim();
+  if (!validSheetUrl(url)) { alert('That doesn’t look like an Apps Script Web App URL (it should start with https://script.google.com/).'); return false; }
+  setSync('busy');
+  try { await callSheet(url, []); }
+  catch (e) { setSync('off'); alert('Could not reach the sheet. Check the deployment is a Web app with access set to “Anyone”.'); return false; }
+  try { localStorage.setItem(SKEY, url); } catch {}
+  // upload anything already logged in this browser (the sheet ignores duplicates)
+  saveQ(loadQ().concat(load().map(e => ({op:'add', entry:e}))));
+  await sync();
+  return true;
 }
 function countsByDate(){
   const m = {};
@@ -275,7 +367,7 @@ function orangeStreak(){
 function show(id){
   document.querySelectorAll('.screen').forEach(s => s.classList.toggle('on', s.id === id));
   if (id === 'home') renderHome();
-  if (id === 'chart') renderChart();
+  if (id === 'chart') { renderChart(); setSync(syncState); sync(); }
   if (id !== 'game') stopLoop();
 }
 
@@ -764,7 +856,7 @@ $('#log').addEventListener('click', e => {
   const id = e.target.dataset?.del; if (!id) return;
   const en = load().find(x => x.id === id); if (!en) return;
   if (!confirm(`Delete this ${NAMES[en.color]} entry for ${niceDate(en.date)}?`)) return;
-  save(load().filter(x => x.id !== id)); renderChart();
+  deleteEntry(id); renderChart();
 });
 function download(name, text, type){
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], {type})); a.download = name;
@@ -781,12 +873,40 @@ $('#restore').onchange = async e => {
     const inc = JSON.parse(await f.text()); if (!Array.isArray(inc)) throw 0;
     const cur = load(), ids = new Set(cur.map(x => x.id));
     const add = inc.filter(x => x && x.id && /^\d{4}-\d\d-\d\d$/.test(x.date) && (x.color === 'orange' || x.color === 'blue') && !ids.has(x.id));
-    save(cur.concat(add)); alert(`Restored ${add.length} entr${add.length === 1 ? 'y' : 'ies'}.`); renderChart();
+    save(cur.concat(add)); enqueue(add.map(e => ({op:'add', entry:e}))); alert(`Restored ${add.length} entr${add.length === 1 ? 'y' : 'ies'}.`); renderChart();
   } catch { alert('That file is not a valid backup.'); }
   e.target.value = '';
 };
 
+/* sheet panel buttons */
+$('#sheetConnect').onclick = async () => { if (await connectSheet($('#sheetInput').value)) $('#sheetInput').value = ''; };
+$('#syncNow').onclick = () => sync();
+$('#sheetDisconnect').onclick = () => {
+  if (!confirm('Disconnect this browser from the Google Sheet? The sheet itself is not changed.')) return;
+  try { localStorage.removeItem(SKEY); localStorage.removeItem(QKEY); } catch {}
+  setSync('off');
+};
+$('#copyLink').onclick = async () => {
+  const link = location.origin + location.pathname + '#connect=' + encodeURIComponent(sheetUrl());
+  try { await navigator.clipboard.writeText(link); alert('Link copied! Open it on the other phone or browser.'); }
+  catch { prompt('Copy this link and open it on the other device:', link); }
+};
+
+/* connect link: …/#connect=<url-encoded web app url> */
+(async () => {
+  const m = location.hash.match(/^#connect=(.+)$/);
+  if (m) {
+    history.replaceState(null, '', location.pathname + location.search);
+    const url = decodeURIComponent(m[1]);
+    if (url !== sheetUrl() && await connectSheet(url)) alert('✅ Connected to the Google Sheet!');
+  }
+})();
+addEventListener('visibilitychange', () => { if (!document.hidden && !G) sync(); });
+addEventListener('online', () => sync());
+
 renderHome();
+setSync(sheetUrl() ? 'busy' : 'off');
+sync();
 </script>
 </body>
 </html>
