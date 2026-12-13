@@ -211,21 +211,8 @@
     </div>
     <div class="panel">
       <div class="panel-top"><h3>☁️ Google Sheet sync</h3><span class="sync-state" id="sheetState"></span></div>
-      <div id="sheetOff">
-        <div class="tools">
-          <input id="sheetInput" type="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off">
-          <button id="sheetConnect">Connect</button>
-        </div>
-        <p class="note">Paste the Web App URL from your Google Sheet’s Apps Script. Setup steps are in the <a href="https://github.com/roygo88/inhalers#google-sheet-sync" target="_blank" rel="noopener">README</a>.</p>
-      </div>
-      <div id="sheetOn" hidden>
-        <div class="tools">
-          <button id="syncNow">🔄 Sync now</button>
-          <button id="copyLink">🔗 Copy link for another device</button>
-          <button id="sheetDisconnect">Disconnect</button>
-        </div>
-        <p class="note">Open the copied link once on each phone/browser to connect it. All connected browsers share the same log.</p>
-      </div>
+      <div class="tools"><button id="syncNow">🔄 Sync now</button></div>
+      <p class="note">Every goal is saved to the family Google Sheet, so all phones and browsers share one log.</p>
     </div>
     <div class="panel">
       <div class="panel-top"><h3>Data</h3></div>
@@ -234,7 +221,7 @@
         <button id="backup">💾 Backup file</button>
         <label>📂 Restore backup<input type="file" id="restore" accept=".json,application/json" hidden></label>
       </div>
-      <p class="note">Without Google Sheet sync, data is saved on this browser only.</p>
+      <p class="note">CSV and backup files are just extra copies — the Google Sheet is the main record.</p>
     </div>
   </div>
 </section>
@@ -289,7 +276,8 @@ function deleteEntry(id){
 const QKEY = 'inhalerGoals.queue', SKEY = 'inhalerGoals.sheetUrl';
 const loadQ = () => { try { return JSON.parse(localStorage.getItem(QKEY)) || []; } catch { return []; } };
 const saveQ = q => { try { localStorage.setItem(QKEY, JSON.stringify(q)); } catch {} };
-const sheetUrl = () => { try { return localStorage.getItem(SKEY) || ''; } catch { return ''; } };
+const SHEET_URL = 'https://script.google.com/macros/s/AKfycbzK_rxQ3K0Buy1mO7hjHqu383Lboe7ccXfP1TU_xpxsRcPEu89m7qlK9bsu8kZiE41L/exec';
+const sheetUrl = () => SHEET_URL;
 const validSheetUrl = u => /^https:\/\/script\.google(usercontent)?\.com\/.+/.test(u);
 let syncing = null, syncAgain = false, syncState = 'off', lastSync = null;
 function enqueue(ops){
@@ -331,25 +319,12 @@ function setSync(st){
   const n = $('#syncNote'); if (n) n.textContent = home;
   const t = {off:'Not connected', busy:'Syncing…', ok: lastSync ? `✓ Synced ${lastSync.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}` : '✓ Synced', err:`⚠️ Can't reach sheet${loadQ().length ? ` (${loadQ().length} waiting)` : ''}`}[st];
   const s2 = $('#sheetState'); if (s2) s2.textContent = t;
-  const on = !!sheetUrl();
-  if ($('#sheetOn')) { $('#sheetOn').hidden = !on; $('#sheetOff').hidden = on; }
 }
 function refreshViews(){
   if ($('#home').classList.contains('on')) renderHome();
   if ($('#chart').classList.contains('on')) renderChart();
 }
-async function connectSheet(url){
-  url = url.trim();
-  if (!validSheetUrl(url)) { alert('That doesn’t look like an Apps Script Web App URL (it should start with https://script.google.com/).'); return false; }
-  setSync('busy');
-  try { await callSheet(url, []); }
-  catch (e) { setSync('off'); alert('Could not reach the sheet. Check the deployment is a Web app with access set to “Anyone”.'); return false; }
-  try { localStorage.setItem(SKEY, url); } catch {}
-  // upload anything already logged in this browser (the sheet ignores duplicates)
-  saveQ(loadQ().concat(load().map(e => ({op:'add', entry:e}))));
-  await sync();
-  return true;
-}
+
 function countsByDate(){
   const m = {};
   for (const e of load()) { (m[e.date] ??= {orange:0, blue:0})[e.color]++; }
@@ -878,34 +853,20 @@ $('#restore').onchange = async e => {
   e.target.value = '';
 };
 
-/* sheet panel buttons */
-$('#sheetConnect').onclick = async () => { if (await connectSheet($('#sheetInput').value)) $('#sheetInput').value = ''; };
 $('#syncNow').onclick = () => sync();
-$('#sheetDisconnect').onclick = () => {
-  if (!confirm('Disconnect this browser from the Google Sheet? The sheet itself is not changed.')) return;
-  try { localStorage.removeItem(SKEY); localStorage.removeItem(QKEY); } catch {}
-  setSync('off');
-};
-$('#copyLink').onclick = async () => {
-  const link = location.origin + location.pathname + '#connect=' + encodeURIComponent(sheetUrl());
-  try { await navigator.clipboard.writeText(link); alert('Link copied! Open it on the other phone or browser.'); }
-  catch { prompt('Copy this link and open it on the other device:', link); }
-};
 
-/* connect link: …/#connect=<url-encoded web app url> */
-(async () => {
-  const m = location.hash.match(/^#connect=(.+)$/);
-  if (m) {
-    history.replaceState(null, '', location.pathname + location.search);
-    const url = decodeURIComponent(m[1]);
-    if (url !== sheetUrl() && await connectSheet(url)) alert('✅ Connected to the Google Sheet!');
+/* first run in a browser: upload anything logged here before the sheet existed */
+try {
+  if (!localStorage.getItem('inhalerGoals.uploaded')) {
+    saveQ(loadQ().concat(load().map(e => ({op:'add', entry:e}))));
+    localStorage.setItem('inhalerGoals.uploaded', '1');
   }
-})();
+} catch {}
 addEventListener('visibilitychange', () => { if (!document.hidden && !G) sync(); });
 addEventListener('online', () => sync());
 
 renderHome();
-setSync(sheetUrl() ? 'busy' : 'off');
+setSync('busy');
 sync();
 </script>
 </body>
